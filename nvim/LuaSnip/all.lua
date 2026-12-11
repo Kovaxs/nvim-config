@@ -16,6 +16,12 @@ local sn = ls.snippet_node
 -- Python snips
 ------------------------------------------------------------------------------------------------------------------
 ls.add_snippets("python", {
+	s("main", {
+		t({ 'if __name__ == "__main__":', "\t" }),
+		i(1, "..."),
+	}),
+})
+ls.add_snippets("python", {
 	s("mlflow_tempfile", {
 		t({
 			-- "import tempfile",
