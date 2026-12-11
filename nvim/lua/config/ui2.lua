@@ -9,16 +9,12 @@ function M.setup()
 	ui2.enable({
 		enable = true,
 		msg = {
-			targets = "cmd",
-			cmd = {
-				height = 0.5,
-			},
+			targets = { default = "cmd", progress = "msg" },
 			dialog = {
 				height = 0.5,
 			},
 			msg = {
-				height = 0.5,
-				timeout = 4000,
+				height = 8,
 			},
 			pager = {
 				height = 1,
