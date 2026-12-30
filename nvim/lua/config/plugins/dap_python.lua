@@ -5,7 +5,7 @@ M.spec = {
 }
 
 function M.setup()
-	local ok_dap, dap = pcall(require, "dap")
+	local ok_dap = pcall(require, "dap")
 	local ok_dap_python, dap_python = pcall(require, "dap-python")
 	if not ok_dap or not ok_dap_python then
 		return

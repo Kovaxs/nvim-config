@@ -35,7 +35,7 @@ vim.opt.inccommand = "split" -- show span change
 vim.opt.spelllang = "en_us" -- default spellcheck language
 vim.opt.spell = true -- enable spellcheck globally
 
-vim.opt.signcolumn = "yes" -- always show a sign column
+vim.opt.signcolumn = "no" -- rendered by ui.statuscolumn
 vim.opt.colorcolumn = "89" -- show a column at 100 position chars
 vim.opt.showmatch = true -- highlights matching brackets
 vim.opt.cmdheight = 0 -- single line command line
@@ -99,6 +99,7 @@ vim.opt.maxmempattern = 20000 -- increase max memory
 require("config.ui2").setup()
 require("ui.tokens").setup()
 require("ui.statusline").setup()
+require("ui.statuscolumn").setup()
 
 -- =====================================================================================
 -- KAYMAPS, COMMANDS

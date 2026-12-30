@@ -27,6 +27,7 @@ Operational guide for coding agents working in this repository.
 - `nvim/lua/core/keymaps.lua`: global keymaps and terminal helpers.
 - `nvim/lua/core/autocmds.lua`: shared autocmds.
 - `nvim/lua/ui/statusline.lua`: statusline setup.
+- `nvim/lua/ui/statuscolumn.lua`: custom statuscolumn (stacked diagnostics, DAP/marks/git, line numbers).
 - `nvim/lua/ui/tokens/`: async per-buffer token counter (`init.lua` + pluggable `backends/*.lua`).
 - `nvim/LuaSnip/all.lua`: snippet definitions.
 
