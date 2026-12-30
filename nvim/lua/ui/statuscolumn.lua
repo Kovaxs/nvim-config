@@ -49,11 +49,41 @@ local defaults = {
 	show_marks = true,
 	--- Highlight group used for built-in user marks in Column 2.
 	mark_hl = "Identifier",
+	--- Buffer types where statuscolumn is cleared to "".
+	excluded_buftypes = {
+		"help",
+		"terminal",
+		"quickfix",
+		"prompt",
+		"nofile",
+	},
+	--- Filetypes where statuscolumn is cleared to "".
+	excluded_filetypes = {
+		"oil",
+		"dap-view",
+		"dap-view-term",
+		"dap-repl",
+		"help",
+		"qf",
+		"fzf",
+		"nvim-undotree",
+		"undotree",
+		"mason",
+		"checkhealth",
+		"TelescopePrompt",
+		"NvimTree",
+	},
 	diag_icons = DIAG_ICONS,
 	diag_hl = DIAG_HL,
 }
 
 M.config = vim.deepcopy(defaults)
+
+---@type table<string, boolean>
+local excluded_bt = {}
+
+---@type table<string, boolean>
+local excluded_ft = {}
 
 ---@class DiagLineSummary
 ---@field worst integer
@@ -74,6 +104,63 @@ local decor_ns = vim.api.nvim_create_namespace("ui.statuscolumn.marks")
 -- --------------------------------------------------------------------------------
 -- Helpers
 -- --------------------------------------------------------------------------------
+
+--- Convert a list or map of names into a boolean lookup set.
+---@param items table|nil
+---@return table<string, boolean>
+local function to_set(items)
+	local set = {}
+	if type(items) ~= "table" then
+		return set
+	end
+	for k, v in pairs(items) do
+		if type(k) == "number" then
+			set[v] = true
+		elseif v then
+			set[k] = true
+		end
+	end
+	return set
+end
+
+--- Return true when `win` / `buf` should use an empty statuscolumn.
+---@param win integer
+---@param buf integer
+---@return boolean
+local function is_excluded(win, buf)
+	if not vim.api.nvim_buf_is_valid(buf) or not vim.api.nvim_win_is_valid(win) then
+		return true
+	end
+	local win_cfg = vim.api.nvim_win_get_config(win)
+	if win_cfg.relative and win_cfg.relative ~= "" then
+		return true
+	end
+	if excluded_bt[vim.bo[buf].buftype] then
+		return true
+	end
+	if excluded_ft[vim.bo[buf].filetype] then
+		return true
+	end
+	return false
+end
+
+--- Apply or clear the window-local statuscolumn for `win`.
+---@param win integer
+local function apply_win_statuscolumn(win)
+	if not vim.api.nvim_win_is_valid(win) then
+		return
+	end
+	local buf = vim.api.nvim_win_get_buf(win)
+	if is_excluded(win, buf) then
+		if vim.wo[win].statuscolumn ~= "" then
+			vim.wo[win].statuscolumn = ""
+		end
+	else
+		if vim.wo[win].statuscolumn ~= STC_EXPR then
+			vim.wo[win].statuscolumn = STC_EXPR
+		end
+	end
+end
 
 --- Escape statusline `%` format characters in dynamic text.
 ---@param text string
@@ -458,7 +545,20 @@ function M.render()
 		win = vim.api.nvim_get_current_win()
 	end
 	local buf = vim.api.nvim_win_get_buf(win)
+	if is_excluded(win, buf) then
+		return ""
+	end
+
 	local has_num = vim.wo[win].number or vim.wo[win].relativenumber
+
+	-- Wrapped continuation lines (virtnum > 0) and virtual lines (virtnum < 0):
+	-- render blank padding instead of duplicating signs or line numbers.
+	if vim.v.virtnum ~= 0 then
+		if has_num then
+			return "   %* %= "
+		end
+		return "    "
+	end
 
 	local lnum = vim.v.lnum
 	local signs = inspect_line_signs(buf, lnum)
@@ -475,8 +575,25 @@ end
 ---@param opts table|nil
 function M.setup(opts)
 	M.config = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts or {})
+	excluded_bt = to_set(M.config.excluded_buftypes)
+	excluded_ft = to_set(M.config.excluded_filetypes)
 
 	local group = vim.api.nvim_create_augroup("CustomStatuscolumn", { clear = true })
+
+	vim.api.nvim_create_autocmd({ "BufWinEnter", "BufEnter", "FileType", "TermOpen", "WinEnter" }, {
+		group = group,
+		desc = "Toggle statuscolumn for excluded buffers and windows",
+		callback = function(ev)
+			local wins = vim.fn.win_findbuf(ev.buf)
+			if #wins == 0 then
+				apply_win_statuscolumn(vim.api.nvim_get_current_win())
+			else
+				for _, win in ipairs(wins) do
+					apply_win_statuscolumn(win)
+				end
+			end
+		end,
+	})
 
 	vim.api.nvim_create_autocmd("DiagnosticChanged", {
 		group = group,
@@ -522,8 +639,8 @@ function M.setup(opts)
 	})
 
 	vim.api.nvim_set_decoration_provider(decor_ns, {
-		on_win = function(_, _, buf)
-			if M.config.show_marks then
+		on_win = function(_, win, buf)
+			if M.config.show_marks and not is_excluded(win, buf) then
 				refresh_marks(buf)
 			end
 			return false
@@ -531,6 +648,9 @@ function M.setup(opts)
 	})
 
 	vim.o.statuscolumn = STC_EXPR
+	for _, win in ipairs(vim.api.nvim_list_wins()) do
+		apply_win_statuscolumn(win)
+	end
 end
 
 return M
