@@ -45,6 +45,10 @@ local defaults = {
 	--- Stack indicator rendered in the 2nd cell of Column 1 when count > 1:
 	--- "superscript" | "colored_superscript" | "plus" | "dot" | "count" | "none"
 	stack_style = "superscript",
+	--- Show built-in user marks (a-z, A-Z) in Column 2 above gitsigns.
+	show_marks = true,
+	--- Highlight group used for built-in user marks in Column 2.
+	mark_hl = "Identifier",
 	diag_icons = DIAG_ICONS,
 	diag_hl = DIAG_HL,
 }
@@ -59,8 +63,13 @@ M.config = vim.deepcopy(defaults)
 ---@type table<integer, table<integer, DiagLineSummary>>
 local diag_cache = {}
 
+---@type table<integer, table<integer, string>>
+local mark_cache = {}
+
 ---@type table<integer, string>
 local ns_name_cache = {}
+
+local decor_ns = vim.api.nvim_create_namespace("ui.statuscolumn.marks")
 
 -- --------------------------------------------------------------------------------
 -- Helpers
@@ -220,8 +229,66 @@ local function format_stacked_sign(icon, icon_hl, count, next_hl)
 end
 
 -- --------------------------------------------------------------------------------
+-- Built-in marks cache (Column 2, priority 3)
+-- --------------------------------------------------------------------------------
+
+--- Rebuild the per-line built-in user mark (a-z, A-Z) map for `buf`.
+---@param buf integer
+---@return table<integer, string>
+local function refresh_marks(buf)
+	local by_line = {}
+	if not M.config.show_marks or not vim.api.nvim_buf_is_valid(buf) then
+		mark_cache[buf] = by_line
+		return by_line
+	end
+
+	for _, item in ipairs(vim.fn.getmarklist(buf)) do
+		local ch = item.mark:match("^'([a-z])$")
+		local line = item.pos and item.pos[2] or 0
+		if ch and line > 0 and not by_line[line] then
+			by_line[line] = ch
+		end
+	end
+
+	for _, item in ipairs(vim.fn.getmarklist()) do
+		if item.pos and item.pos[1] == buf then
+			local ch = item.mark:match("^'([A-Z])$")
+			local line = item.pos[2] or 0
+			if ch and line > 0 and not by_line[line] then
+				by_line[line] = ch
+			end
+		end
+	end
+
+	mark_cache[buf] = by_line
+	return by_line
+end
+
+--- Return cached built-in user mark character on `(buf, lnum)`.
+---@param buf integer
+---@param lnum integer
+---@return string|nil
+local function get_line_mark(buf, lnum)
+	if not M.config.show_marks then
+		return nil
+	end
+	local by_line = mark_cache[buf]
+	if by_line == nil then
+		by_line = refresh_marks(buf)
+	end
+	return by_line[lnum]
+end
+
+-- --------------------------------------------------------------------------------
 -- Extmark sign inspection
 -- --------------------------------------------------------------------------------
+
+---@param ns_name string
+---@param sign_name string
+---@return boolean
+local function is_dap_stopped(ns_name, sign_name)
+	return sign_name == "DapStopped" or ns_name == "dap_stopped"
+end
 
 ---@param ns_name string
 ---@param sign_name string
@@ -262,17 +329,35 @@ local function is_mark_sign(ns_name, sign_name)
 	return sign_name:find("^Marks_") ~= nil or sign_name:find("^MarkSign") ~= nil or ns_name:find("^marks") ~= nil
 end
 
---- Collect non-diagnostic automated sign fallback for Column 1 on `(buf, lnum)`.
+---@class LineSigns
+---@field dap_stopped table|nil
+---@field dap_other table|nil
+---@field mark_sign table|nil
+---@field git_sign table|nil
+---@field other_sign table|nil
+---@field other_count integer
+
+--- Inspect all sign extmarks on `(buf, lnum)` in a single pass.
 ---@param buf integer
 ---@param lnum integer
----@return table|nil, integer
-local function get_other_automated_sign(buf, lnum)
+---@return LineSigns
+local function inspect_line_signs(buf, lnum)
 	local row = lnum - 1
 	local extmarks = vim.api.nvim_buf_get_extmarks(buf, -1, { row, 0 }, { row, -1 }, { type = "sign", details = true })
 
-	local best = nil
-	local best_prio = -1
-	local count = 0
+	local res = {
+		dap_stopped = nil,
+		dap_other = nil,
+		mark_sign = nil,
+		git_sign = nil,
+		other_sign = nil,
+		other_count = 0,
+	}
+
+	local dap_other_prio = -1
+	local mark_prio = -1
+	local git_prio = -1
+	local other_prio = -1
 
 	for _, mark in ipairs(extmarks) do
 		local d = mark[4]
@@ -280,31 +365,44 @@ local function get_other_automated_sign(buf, lnum)
 			local ns_name = get_ns_name(d.ns_id)
 			local sign_name = d.sign_name or ""
 			local sign_hl = d.sign_hl_group or ""
+			local prio = d.priority or 0
 
-			if
-				not is_diagnostic_sign(ns_name, sign_name, sign_hl)
-				and not is_dap_sign(ns_name, sign_name)
-				and not is_mark_sign(ns_name, sign_name)
-				and not is_git_sign(ns_name, sign_name, sign_hl)
-			then
-				count = count + 1
-				local prio = d.priority or 0
-				if prio > best_prio then
-					best_prio = prio
-					best = d
+			if is_dap_stopped(ns_name, sign_name) then
+				res.dap_stopped = d
+			elseif is_dap_sign(ns_name, sign_name) then
+				if prio > dap_other_prio then
+					dap_other_prio = prio
+					res.dap_other = d
+				end
+			elseif is_mark_sign(ns_name, sign_name) then
+				if prio > mark_prio then
+					mark_prio = prio
+					res.mark_sign = d
+				end
+			elseif is_git_sign(ns_name, sign_name, sign_hl) then
+				if prio > git_prio then
+					git_prio = prio
+					res.git_sign = d
+				end
+			elseif not is_diagnostic_sign(ns_name, sign_name, sign_hl) then
+				res.other_count = res.other_count + 1
+				if prio > other_prio then
+					other_prio = prio
+					res.other_sign = d
 				end
 			end
 		end
 	end
 
-	return best, count
+	return res
 end
 
 --- Render Column 1 (2 cells): aggregated diagnostics or fallback automated sign.
 ---@param buf integer
 ---@param lnum integer
+---@param signs LineSigns
 ---@return string
-local function render_col1(buf, lnum)
+local function render_col1(buf, lnum, signs)
 	local diag = get_line_diag(buf, lnum)
 	if diag then
 		local icon = M.config.diag_icons[diag.worst] or DIAG_ICONS[vim.diagnostic.severity.ERROR]
@@ -313,12 +411,39 @@ local function render_col1(buf, lnum)
 		return format_stacked_sign(icon, icon_hl, diag.count, next_hl)
 	end
 
-	local other, count = get_other_automated_sign(buf, lnum)
-	if other then
-		return format_stacked_sign(single_glyph(other.sign_text), other.sign_hl_group, count, nil)
+	if signs.other_sign then
+		return format_stacked_sign(
+			single_glyph(signs.other_sign.sign_text),
+			signs.other_sign.sign_hl_group,
+			signs.other_count,
+			nil
+		)
 	end
 
 	return "  "
+end
+
+--- Render Column 2 (1 cell): DapStopped > DapBreakpoint* > Marks > GitSigns.
+---@param buf integer
+---@param lnum integer
+---@param signs LineSigns
+---@return string
+local function render_col2(buf, lnum, signs)
+	local sign = signs.dap_stopped or signs.dap_other or signs.mark_sign
+	if sign then
+		return hl_text(single_glyph(sign.sign_text), sign.sign_hl_group)
+	end
+
+	local mark_ch = get_line_mark(buf, lnum)
+	if mark_ch then
+		return hl_text(mark_ch, M.config.mark_hl)
+	end
+
+	if signs.git_sign then
+		return hl_text(single_glyph(signs.git_sign.sign_text), signs.git_sign.sign_hl_group)
+	end
+
+	return "%* "
 end
 
 -- --------------------------------------------------------------------------------
@@ -336,8 +461,9 @@ function M.render()
 	local has_num = vim.wo[win].number or vim.wo[win].relativenumber
 
 	local lnum = vim.v.lnum
-	local col1 = render_col1(buf, lnum)
-	local col2 = " "
+	local signs = inspect_line_signs(buf, lnum)
+	local col1 = render_col1(buf, lnum, signs)
+	local col2 = render_col2(buf, lnum, signs)
 
 	if has_num then
 		return col1 .. col2 .. "%* %=%l "
@@ -361,11 +487,46 @@ function M.setup(opts)
 		end,
 	})
 
+	if vim.fn.exists("##MarkSet") == 1 then
+		vim.api.nvim_create_autocmd("MarkSet", {
+			group = group,
+			desc = "Update cached marks for statuscolumn",
+			callback = function(ev)
+				refresh_marks(ev.buf)
+				redraw_buf(ev.buf)
+			end,
+		})
+	end
+
+	vim.api.nvim_create_autocmd("CmdlineLeave", {
+		group = group,
+		desc = "Refresh marks after :delmarks commands",
+		callback = function()
+			if vim.fn.getcmdtype() == ":" and vim.fn.getcmdline():match("delm") then
+				local cur = vim.api.nvim_get_current_buf()
+				vim.schedule(function()
+					refresh_marks(cur)
+					redraw_buf(cur)
+				end)
+			end
+		end,
+	})
+
 	vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
 		group = group,
 		desc = "Clean up statuscolumn caches",
 		callback = function(ev)
 			diag_cache[ev.buf] = nil
+			mark_cache[ev.buf] = nil
+		end,
+	})
+
+	vim.api.nvim_set_decoration_provider(decor_ns, {
+		on_win = function(_, _, buf)
+			if M.config.show_marks then
+				refresh_marks(buf)
+			end
+			return false
 		end,
 	})
 
